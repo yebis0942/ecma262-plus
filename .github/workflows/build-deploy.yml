@@ -12,24 +12,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # GitHub disables scheduled workflows after 60 days without repository
-  # activity, which this repo routinely goes without: the daily build stopped
-  # silently on 2026-10-21. Re-enabling an enabled workflow is a no-op that
-  # resets that clock.
-  keepalive:
-    if: github.event_name == 'schedule'
-    runs-on: ubuntu-latest
-    permissions:
-      actions: write
-    steps:
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/build-deploy.yml/enable"
-
   build:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    outputs:
+      spec_rev: ${{ steps.provenance.outputs.spec_rev }}
+      tools_rev: ${{ steps.provenance.outputs.tools_rev }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -59,9 +48,14 @@ jobs:
           cache-dependency-path: site-tools/package-lock.json
 
       - name: Record build provenance
+        id: provenance
         run: |
-          echo "SPEC_REV=$(git -C ecma262 rev-parse HEAD)" >> "$GITHUB_ENV"
-          echo "TOOLS_REV=$(git -C site-tools rev-parse HEAD)" >> "$GITHUB_ENV"
+          spec_rev=$(git -C ecma262 rev-parse HEAD)
+          tools_rev=$(git -C site-tools rev-parse HEAD)
+          echo "SPEC_REV=$spec_rev" >> "$GITHUB_ENV"
+          echo "TOOLS_REV=$tools_rev" >> "$GITHUB_ENV"
+          echo "spec_rev=$spec_rev" >> "$GITHUB_OUTPUT"
+          echo "tools_rev=$tools_rev" >> "$GITHUB_OUTPUT"
 
       # site-tools pins ecmarkup as an npm dependency, so there is nothing to
       # build from source. ecma262 needs no install at all: the build wrapper
@@ -147,3 +141,35 @@ jobs:
     steps:
       - uses: actions/deploy-pages@v4
         id: deployment
+
+  # Commit which upstream revisions are now live, when they changed. This is
+  # the deploy history (the Pages artifact itself keeps none), and it is also
+  # what keeps this repo from looking abandoned: GitHub disables scheduled
+  # workflows after 60 days without a commit, which stopped the daily build
+  # on 2026-10-21. A push made with GITHUB_TOKEN does not trigger workflows,
+  # so this cannot loop.
+  record:
+    if: github.ref == 'refs/heads/main'
+    needs: [build, deploy]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Update deployed.json
+        env:
+          SPEC_REV: ${{ needs.build.outputs.spec_rev }}
+          TOOLS_REV: ${{ needs.build.outputs.tools_rev }}
+        run: |
+          printf '{\n  "ecma262": "%s",\n  "site-tools": "%s"\n}\n' "$SPEC_REV" "$TOOLS_REV" > deployed.json
+          if [ -z "$(git status --porcelain deployed.json)" ]; then
+            echo "deployed revisions unchanged"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add deployed.json
+          git commit -m "deployed: ecma262 ${SPEC_REV:0:9}, site-tools ${TOOLS_REV:0:9}"
+          git push origin HEAD:main

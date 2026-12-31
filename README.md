@@ -59,7 +59,9 @@ Site: <https://yebis0942.github.io/ecma262-plus/>
 ## Notes
 
 - Scheduled workflows are disabled by GitHub after 60 days without repo
-  activity; re-enable from the Actions tab if the daily build stops.
+  activity. The workflow's `keepalive` job re-enables itself on every
+  scheduled run to reset that clock; if the daily build stops anyway,
+  re-enable it from the Actions tab.
 - The version-compare widget depends at runtime on
   <https://yebis0942.github.io/ecma262-section-history/releases.json>
   (there is a built-in fallback list if it is unavailable).
